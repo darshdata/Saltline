@@ -1,0 +1,27 @@
+{
+  "note": "Drop .glb models (roadster.glb, gt_coupe.glb, supercar.glb) into public/assets/cars/ and list them under 'models'. Optional 'meshMaps' lets you hand-map mesh names when auto-detection needs hints.",
+  "models": {},
+  "meshMaps": {
+    "bmw_m4": {
+      "bodyPaint": ["body", "paint", "chassis"],
+      "wheels": ["wheel", "rim", "tire"],
+      "steeringWheel": ["steering", "steer_wheel"],
+      "headlights": ["headlight", "lamp_front"],
+      "brakeLights": ["brake", "taillight", "lamp_rear"]
+    },
+    "porsche_911": {
+      "bodyPaint": ["body", "paint", "chassis"],
+      "wheels": ["wheel", "rim", "tire"],
+      "steeringWheel": ["steering", "steer_wheel"],
+      "headlights": ["headlight", "lamp_front"],
+      "brakeLights": ["brake", "taillight", "lamp_rear"]
+    },
+    "audi_r8": {
+      "bodyPaint": ["body", "paint", "chassis"],
+      "wheels": ["wheel", "rim", "tire"],
+      "steeringWheel": ["steering", "steer_wheel"],
+      "headlights": ["headlight", "lamp_front"],
+      "brakeLights": ["brake", "taillight", "lamp_rear"]
+    }
+  }
+}
