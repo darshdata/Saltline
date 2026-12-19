@@ -168,6 +168,31 @@ export class ChaseCamera {
     this.smoothPos.lerp(this.desiredPos, followAlpha);
     this.smoothLookAt.lerp(this.desiredLookAt, lookAlpha);
 
+    // Phase 7: Terrain LOS boom-shortening raycast + floor clearance (car is never occluded!)
+    if (terrainHeightAt && !this.photoMode && mode !== 'bumper' && mode !== 'hood' && mode !== 'cockpit') {
+      const lookX = this.smoothLookAt.x;
+      const lookY = Math.max(this.smoothLookAt.y, targetPos.y + 1.2);
+      const lookZ = this.smoothLookAt.z;
+      const steps = 6;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const sx = lookX + (this.smoothPos.x - lookX) * t;
+        const sy = lookY + (this.smoothPos.y - lookY) * t;
+        const sz = lookZ + (this.smoothPos.z - lookZ) * t;
+        const gY = terrainHeightAt(sx, sz) + 0.65;
+        if (sy < gY) {
+          // Pull boom back toward car instead of pushing above a cut slope
+          const safeT = Math.max(0.45, (s - 0.5) / steps);
+          this.smoothPos.set(
+            lookX + (this.smoothPos.x - lookX) * safeT,
+            Math.max(lookY + (this.smoothPos.y - lookY) * safeT, gY + 0.25),
+            lookZ + (this.smoothPos.z - lookZ) * safeT
+          );
+          break;
+        }
+      }
+    }
+
     // Clamp against ground/terrain and stone tunnel ceiling (no clipping underground!)
     const terrainFloor =
       terrainHeightAt && !this.photoMode && mode !== 'bumper' && mode !== 'hood' && mode !== 'cockpit'
