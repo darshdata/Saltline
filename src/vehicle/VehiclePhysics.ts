@@ -21,9 +21,24 @@ import {
   computeEngineRpm,
   evaluateTorqueNm,
 } from './cars';
+import {
+  createDriveInputState,
+  resolveDriveInput,
+  REVERSE_MAX_KMH,
+} from './driveInput';
+import {
+  classifyOffroadSurface,
+  MAX_OFFROAD_FROM_ROAD_M,
+  type OffroadSurfaceType,
+  OUT_OF_BOUNDS_RESET_SEC,
+  SHALLOW_WATER_MAX_M,
+  STUCK_RESET_SEC,
+  SURFACE_PROPERTIES,
+} from './offroad';
+import type { Terrain } from '../world/Terrain';
 
 export type GearLabel = 'R' | 'N' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8';
-export type SurfaceType = 'asphalt' | 'painted' | 'gravel' | 'grass';
+export type SurfaceType = OffroadSurfaceType;
 
 export interface DriverAssists {
   abs: boolean;
@@ -34,6 +49,7 @@ export interface DriverAssists {
 
 export interface VehiclePhysicsOptions {
   spline: HighwaySpline;
+  terrain?: Terrain;
 }
 
 const SPAWN_DISTANCE = 12;
@@ -74,6 +90,13 @@ export class VehiclePhysics {
   public braking = false;
   public surfaceType: SurfaceType = 'asphalt';
   public surfaceRumble = 0;
+  public isOffRoad = false;
+  public outOfBounds = false;
+  public outOfBoundsTimer = 0;
+  public waterDepth = 0;
+  private verticalVel = 0;
+  private readonly terrain?: Terrain;
+  private readonly terrainNormalScratch = new THREE.Vector3(0, 1, 0);
   public impactIntensity = 0; // pulse for collision sound/shake
 
   public distanceAlongRoad = SPAWN_DISTANCE;
@@ -116,6 +139,7 @@ export class VehiclePhysics {
     steerAssist: true,
   };
 
+  private readonly driveState = createDriveInputState();
   private readonly spline: HighwaySpline;
   private readonly roadQuery: ClosestRoadPoint;
   private carConfig: CarHandlingConfig = CAR_HANDLING_CONFIGS.bmw_m4;
@@ -150,6 +174,7 @@ export class VehiclePhysics {
 
   constructor(options: VehiclePhysicsOptions) {
     this.spline = options.spline;
+    this.terrain = options.terrain;
     this.roadQuery = HighwaySpline.createQueryResult();
     this.reset(true);
   }
@@ -248,6 +273,9 @@ export class VehiclePhysics {
     this.surfaceType = 'asphalt';
     this.surfaceRumble = 0;
     this.impactIntensity = 0;
+    this.driveState.inReverse = false;
+    this.driveState.reverseHoldTimer = 0;
+    this.driveState.forwardHoldTimer = 0;
     this.gear = 'N';
     this.gearNumber = 0;
     this.rpm = this.drivetrain.idleRpm;
@@ -317,46 +345,58 @@ export class VehiclePhysics {
     if (this.limiterCutTimer > 0) this.limiterCutTimer = Math.max(0, this.limiterCutTimer - dt);
     if (this.impactShakeTimer > 0) this.impactShakeTimer = Math.max(0, this.impactShakeTimer - dt);
 
-    const { throttle, brake, steering, handbrake } = input;
+    const { throttle: rawW, brake: rawS, steering, handbrake } = input;
+    const drive = resolveDriveInput(this.driveState, rawW, rawS, this.speed, dt);
+    if (drive.shiftedToReverse) {
+      this.gearNumber = -1;
+      this.gear = 'R';
+      this.justShifted = true;
+    } else if (drive.shiftedToForward && this.gearNumber === -1) {
+      this.gearNumber = 1;
+      this.gear = '1';
+      this.justShifted = true;
+    }
+    const throttle = drive.throttle;
+    const reverseThrottle = drive.reverseThrottle;
+    const brake = drive.brake;
     if (this.prevThrottle > 0.6 && throttle < 0.2 && this.rpmNormalized > 0.55) {
       this.throttleLiftPop = true;
     }
     this.prevThrottle = throttle;
 
-    // 1. Query closest road point & surface type
+    // 1. Query closest road point & surface type (off-road enabled on BOTH sides!)
     this.spline.findClosestPoint(this.position, this.distanceAlongRoad, this.roadQuery);
-    const roadNormal = this.roadQuery.normal;
     const hw = this.roadQuery.roadHalfWidth;
     const absLat = Math.abs(this.roadQuery.lateralOffset);
+    this.isOffRoad = absLat > hw + 0.6;
 
-    if (absLat <= 0.35 || (absLat >= hw - 0.72 && absLat <= hw - 0.46)) {
-      this.surfaceType = 'painted';
-    } else if (absLat <= hw - 0.35) {
-      this.surfaceType = 'asphalt';
-    } else if (absLat <= hw + 0.9) {
-      this.surfaceType = 'gravel';
+    const groundNormal = this.terrainNormalScratch;
+    let groundY = this.roadQuery.position.y;
+    if (this.isOffRoad && this.terrain) {
+      groundY = this.terrain.heightAt(this.position.x, this.position.z);
+      this.terrain.normalAt(this.position.x, this.position.z, groundNormal);
     } else {
-      this.surfaceType = 'grass';
+      groundNormal.copy(this.roadQuery.normal);
     }
+    const roadNormal = groundNormal;
 
-    const wetGripScale = this.surfaceType === 'asphalt' || this.surfaceType === 'painted'
-      ? THREE.MathUtils.lerp(1.0, 0.72, this.wetness)
-      : 0.85;
-    const surfaceGrip =
-      (this.surfaceType === 'asphalt'
-        ? 1.0
-        : this.surfaceType === 'painted'
-          ? 0.90
-          : this.surfaceType === 'gravel'
-            ? 0.62
-            : 0.48) * wetGripScale;
+    this.surfaceType = classifyOffroadSurface(
+      absLat,
+      hw,
+      groundY,
+      0.0,
+      groundNormal.y,
+      this.currentStage.id
+    );
+    const surfProps = SURFACE_PROPERTIES[this.surfaceType];
+    const wetGripScale =
+      this.surfaceType === 'asphalt' || this.surfaceType === 'painted'
+        ? THREE.MathUtils.lerp(1.0, 0.72, this.wetness)
+        : 0.9;
+    const surfaceGrip = surfProps.grip * wetGripScale;
+    this.waterDepth = this.surfaceType === 'water' ? Math.max(0, -groundY) : 0;
 
-    this.surfaceRumble =
-      this.surfaceType === 'gravel'
-        ? THREE.MathUtils.clamp(Math.abs(this.speed) / 22, 0.15, 1.0)
-        : this.surfaceType === 'grass'
-          ? THREE.MathUtils.clamp(Math.abs(this.speed) / 18, 0.25, 1.0)
-          : 0;
+    this.surfaceRumble = surfProps.rumble * THREE.MathUtils.clamp(Math.abs(this.speed) / 20, 0, 1);
 
     // 2. Speed-sensitive steering lock (~30 deg at 0-40 km/h -> ~3.2 deg at 180 km/h)
     //    with internal low-pass smoothing so short taps never spike wheel lock.
@@ -386,47 +426,48 @@ export class VehiclePhysics {
     const dtCfg = this.drivetrain;
     const mass = dtCfg.massKg;
     const gravity = 9.81;
-    const slopeAccel = -gravity * this.roadQuery.gradient * 0.55;
+    const slopeGrad = this.isOffRoad ? THREE.MathUtils.clamp(this.forward.y, -0.85, 0.85) : this.roadQuery.gradient;
+    const slopeAccel = -gravity * slopeGrad * (this.isOffRoad ? 0.92 : 0.55);
 
     const maxMu = 1.24 * this.carConfig.grip * surfaceGrip;
     const normLoad = mass * gravity;
+    const downforce = VEHICLE_TUNING.downforceCoeff * this.speed * this.speed;
+    const totalVerticalLoad = normLoad + downforce;
     const maxLongForce = normLoad * maxMu;
+    const maxBrakeForce = totalVerticalLoad * maxMu * 0.94;
 
     // Torque cut during shift & rev limiter stutter
     const engineTorque = evaluateTorqueNm(dtCfg, this.rpm);
     let driveForce = 0;
-    if (throttle > 0.01 && !this.isShifting) {
+    if (throttle > 0.01 && !this.isShifting && !this.driveState.inReverse) {
       const limiterActive = this.onLimiter && this.limiterCutTimer > 0;
       const cutFactor = limiterActive ? 0.05 : 1.0;
 
-      if (this.gearNumber === -1) {
-        const wheelTorque = engineTorque * Math.abs(dtCfg.reverseRatio) * dtCfg.finalDrive * dtCfg.drivetrainEff;
-        driveForce = -throttle * (wheelTorque / dtCfg.wheelRadius) * cutFactor;
-      } else {
-        const gIdx = Math.max(0, Math.min(dtCfg.gearRatios.length - 1, Math.max(1, this.gearNumber) - 1));
-        const ratio = dtCfg.gearRatios[gIdx];
-        const wheelTorque = engineTorque * ratio * dtCfg.finalDrive * dtCfg.drivetrainEff;
-        driveForce = throttle * (wheelTorque / dtCfg.wheelRadius) * cutFactor;
-      }
+      const gIdx = Math.max(0, Math.min(dtCfg.gearRatios.length - 1, Math.max(1, this.gearNumber) - 1));
+      const ratio = dtCfg.gearRatios[gIdx];
+      const wheelTorque = engineTorque * ratio * dtCfg.finalDrive * dtCfg.drivetrainEff;
+      driveForce = throttle * (wheelTorque / dtCfg.wheelRadius) * cutFactor;
 
       if (this.assists.tcs) {
-        driveForce = THREE.MathUtils.clamp(driveForce, -maxLongForce * 0.90, maxLongForce * 0.90);
+        driveForce = THREE.MathUtils.clamp(driveForce, 0, maxLongForce * 0.90);
       }
-    } else if (absSpeed > 1.5 && this.gearNumber > 0 && !this.isShifting) {
-      // Engine braking on throttle lift
-      driveForce = -Math.sign(this.speed) * mass * (0.9 + this.rpmNormalized * 1.45);
+    } else if (reverseThrottle > 0.01 && this.driveState.inReverse) {
+      // Gentle sports-car reverse acceleration with smooth 35 km/h governor
+      const revMaxMs = REVERSE_MAX_KMH / 3.6;
+      const revRatio = Math.max(0, 1 - Math.abs(Math.min(0, this.speed)) / revMaxMs);
+      driveForce = -reverseThrottle * mass * 5.2 * revRatio;
+    } else if (absSpeed > 0.6 && !this.isShifting) {
+      // Engine braking on throttle lift (both forward and reverse)
+      driveForce = -Math.sign(this.speed) * mass * (0.95 + this.rpmNormalized * 1.45);
     }
 
     let brakeForce = 0;
-    if (brake > 0.01) {
-      if (this.speed > 0.5) {
-        brakeForce = -brake * mass * 19.5 * this.carConfig.brakeFactor;
-        if (this.assists.abs) {
-          brakeForce = Math.max(brakeForce, -maxLongForce * 0.96);
-        }
-      } else {
-        driveForce -= brake * mass * 10.5;
-      }
+    if (brake > 0.01 && absSpeed > 0.08) {
+      // Strong sports-car braking opposing current direction of travel (works in BOTH forward and reverse!)
+      const brakeDir = -Math.sign(this.speed);
+      const rawBrakeMag = brake * maxBrakeForce * this.carConfig.brakeFactor;
+      const clampedMag = this.assists.abs ? Math.min(rawBrakeMag, maxBrakeForce) : rawBrakeMag;
+      brakeForce = brakeDir * clampedMag;
     }
 
     const hbForce =
@@ -434,14 +475,21 @@ export class VehiclePhysics {
         ? -Math.sign(this.speed) * handbrake * mass * 13.0
         : 0;
 
-    // Realistic quadratic aerodynamic drag (0.5 * rho * CdA * v^2) + rolling resistance
-    const dragForce = -(0.5 * 1.225 * dtCfg.dragAreaCdA * absSpeed + 0.015 * normLoad * 0.08 + 160) * Math.sign(this.speed) * (absSpeed > 0.05 ? 1 : 0);
+    // Realistic quadratic aerodynamic drag (0.5 * rho * CdA * v^2) + surface rolling resistance
+    const rollingDrag = surfProps.rollingResistance * normLoad * (absSpeed > 0.15 ? 1 : 0);
+    const waterDrag = this.waterDepth > 0 ? this.waterDepth * mass * 6.5 * absSpeed : 0;
+    const dragForce =
+      -(0.5 * 1.225 * dtCfg.dragAreaCdA * absSpeed * absSpeed + rollingDrag + waterDrag + 160) *
+      Math.sign(this.speed) *
+      (absSpeed > 0.05 ? 1 : 0);
     const totalFx = driveForce + brakeForce + hbForce + dragForce + mass * slopeAccel;
 
     this.speed += (totalFx / mass) * dt;
     const maxSpeedMs = dtCfg.topSpeedKmh / 3.6;
-    this.speed = THREE.MathUtils.clamp(this.speed, -14, maxSpeedMs);
-    if (absSpeed < 0.08 && throttle < 0.02 && brake < 0.02 && Math.abs(slopeAccel) < 0.25) {
+    this.speed = THREE.MathUtils.clamp(this.speed, -(REVERSE_MAX_KMH / 3.6) - 0.5, maxSpeedMs);
+    if (drive.autoHold && Math.abs(slopeAccel) < 1.2) {
+      this.speed = 0;
+    } else if (absSpeed < 0.08 && throttle < 0.02 && reverseThrottle < 0.02 && Math.abs(slopeAccel) < 0.25) {
       this.speed = 0;
     }
 
@@ -453,8 +501,6 @@ export class VehiclePhysics {
     // 4. Saturating tyre model + aerodynamic downforce + understeer-biased balance
     const Lf = 1.38;
     const Lr = 1.38;
-    const downforce = VEHICLE_TUNING.downforceCoeff * this.speed * this.speed;
-    const totalVerticalLoad = normLoad + downforce;
     const loadTransferLong = THREE.MathUtils.clamp((this.longAccel / gravity) * 0.16, -0.20, 0.20);
     // Neutral-to-rear weight bias (48% F / 52% R) prevents snap-oversteer at high speed
     const loadF = totalVerticalLoad * (0.48 - loadTransferLong);
@@ -624,7 +670,7 @@ export class VehiclePhysics {
     this.biomeWeights = this.roadQuery.biomeWeights;
     this.routeBiomeWeights = this.roadQuery.routeBiomeWeights;
 
-    // Guardrail collision & scrape sparks
+    // Guardrail / Road-edge boundary: keep the car strictly on the road on both sides
     const maxLat = this.roadQuery.roadHalfWidth - 1.05;
     if (Math.abs(this.roadQuery.lateralOffset) > maxLat) {
       const sideSign = Math.sign(this.roadQuery.lateralOffset);
@@ -648,10 +694,26 @@ export class VehiclePhysics {
       this.roadQuery.lateralOffset = clampedLat;
     }
 
-    // Automatic recovery if stuck for > 4s
+    // Out-of-bounds recovery (deep water > 0.4 m or > 310 m from road -> reset after 3 s)
+    const inDeepWater = this.waterDepth > SHALLOW_WATER_MAX_M;
+    const tooFarOffRoad = Math.abs(this.roadQuery.lateralOffset) > MAX_OFFROAD_FROM_ROAD_M;
+    this.outOfBounds = inDeepWater || tooFarOffRoad;
+    if (this.outOfBounds) {
+      this.outOfBoundsTimer += dt;
+      if (inDeepWater) this.speed *= Math.exp(-3.5 * dt);
+      if (this.outOfBoundsTimer >= OUT_OF_BOUNDS_RESET_SEC) {
+        this.outOfBoundsTimer = 0;
+        this.reset(false);
+        return;
+      }
+    } else {
+      this.outOfBoundsTimer = 0;
+    }
+
+    // Automatic recovery if stuck for > 5s
     if (absSpeed < 0.8 && (throttle > 0.4 || brake > 0.4) && this.distanceAlongRoad > 20) {
       this.stuckTimer += dt;
-      if (this.stuckTimer > 4.0) {
+      if (this.stuckTimer > STUCK_RESET_SEC) {
         this.stuckTimer = 0;
         this.reset(false);
         return;
@@ -688,10 +750,27 @@ export class VehiclePhysics {
     this.bumpPitch += (targetBumpPitch - this.bumpPitch) * Math.min(1, 18 * dt);
     this.bumpRoll += (targetBumpRoll - this.bumpRoll) * Math.min(1, 18 * dt);
 
-    this.scratchLatVec.copy(this.roadQuery.position).addScaledVector(this.roadQuery.right, this.roadQuery.lateralOffset);
-    this.position.y = this.scratchLatVec.y + this.chassisBounceY;
+    // Follow road height on asphalt, or Terrain.heightAt(x, z) with airborne gravity off-road
+    if (this.isOffRoad && this.terrain) {
+      const targetGroundY = this.terrain.heightAt(this.position.x, this.position.z);
+      if (this.position.y > targetGroundY + 0.08) {
+        this.verticalVel -= 9.81 * dt;
+        this.position.y += this.verticalVel * dt;
+        if (this.position.y <= targetGroundY) {
+          this.position.y = targetGroundY;
+          this.verticalVel = 0;
+        }
+      } else {
+        this.verticalVel = 0;
+        this.position.y = targetGroundY + this.chassisBounceY;
+      }
+    } else {
+      this.verticalVel = 0;
+      this.scratchLatVec.copy(this.roadQuery.position).addScaledVector(this.roadQuery.right, this.roadQuery.lateralOffset);
+      this.position.y = this.scratchLatVec.y + this.chassisBounceY;
+    }
 
-    this.updateGearboxAndRpm(dt, throttle);
+    this.updateGearboxAndRpm(dt, this.driveState.inReverse ? reverseThrottle : throttle);
 
     // Strict rear-tire drift smoke & skid trigger:
     // ONLY above 35 km/h with rear slip > 14 deg, OR handbrake above 12 km/h, sustained > 0.25 s.
@@ -726,7 +805,7 @@ export class VehiclePhysics {
     this.driftIntensity = this.smokeTrigger;
 
     this.wheelSpinAngle -= (this.speed / 0.34) * dt;
-    this.braking = (brake > 0.05 && this.speed > -0.2) || handbrake > 0.05;
+    this.braking = brake > 0.05 || handbrake > 0.05;
 
     // Clamped sports-car body roll (max ~3 deg = 0.052 rad) & brake pitch (max ~2 deg = 0.035 rad)
     const targetRoll = THREE.MathUtils.clamp(this.latAccel * 0.0038, -0.052, 0.052) + this.bumpRoll;
@@ -734,7 +813,7 @@ export class VehiclePhysics {
     this.roll += (targetRoll - this.roll) * Math.min(1, 11 * dt);
     this.pitch += (targetPitch - this.pitch) * Math.min(1, 11 * dt);
 
-    this.alignQuaternionToRoad(this.roadQuery.normal);
+    this.alignQuaternionToRoad(groundNormal);
   }
 
   private updateGearboxAndRpm(dt: number, throttle: number): void {
@@ -771,8 +850,9 @@ export class VehiclePhysics {
     }
 
     // Automatic shifting (7 or 8 gears!)
+    // Never overwrite driveState.inReverse here — driveInput.ts is the single source of truth for R!
     if (!this.manualTransmission) {
-      if (this.speed < -0.4) {
+      if (this.driveState.inReverse || this.speed < -0.4) {
         this.gearNumber = -1;
         this.gear = 'R';
       } else if (this.speed < 0.2 && throttle < 0.05) {

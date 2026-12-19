@@ -40,6 +40,8 @@ import {
 } from './game/GameState';
 import { RaceAI } from './game/RaceAI';
 import { GhostCar } from './game/GhostCar';
+import { PlayerStateMachine } from './game/PlayerState';
+import { PlayerCharacter } from './player/PlayerCharacter';
 
 function bootstrap(): void {
   const appContainer = document.getElementById('app');
@@ -120,10 +122,53 @@ function bootstrap(): void {
   });
 
   const vehicleModel = new VehicleModel('bmw_m4');
+  const playerChar = new PlayerCharacter(renderer.scene);
+  const playerSM = new PlayerStateMachine('Driving');
+  const onFootHintEl = document.createElement('div');
+  onFootHintEl.style.cssText =
+    'position:fixed;bottom:26px;left:50%;transform:translateX(-50%);padding:8px 16px;border-radius:10px;' +
+    'background:rgba(10,14,22,0.82);border:1px solid rgba(255,255,255,0.18);color:#f1f5f9;' +
+    'font-family:Inter,system-ui,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.08em;' +
+    'pointer-events:none;z-index:44;display:none;backdrop-filter:blur(8px);';
+  appContainer.appendChild(onFootHintEl);
+  let onFootFlashHint = '';
+  let onFootFlashTimer = 0;
+  let shiftHeld = false;
+  const onFootKeyDown = (e: KeyboardEvent) => {
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftHeld = true;
+    if (e.repeat) return;
+    if (e.code === 'KeyF' && playerSM.mode === 'OnFoot') {
+      playerChar.toggleFlashlight();
+    }
+    if (e.code === 'KeyE' && (gameState.state === 'racing' || gameState.mode === 'free_drive') && !garageOpen && !photoMode) {
+      if (playerSM.mode === 'Driving' && vehiclePhysics.manualTransmission) return;
+      const dist = playerChar.position.distanceTo(vehiclePhysics.position);
+      const res = playerSM.tryInteract({
+        distToCarM: dist,
+        carSpeedKmh: vehiclePhysics.speed * 3.6,
+        isSwimming: playerChar.isSwimming,
+        isJumping: playerChar.isJumping,
+      });
+      if (res.changed) {
+        if (playerSM.mode === 'ExitingCar') {
+          playerChar.spawnBesideCar(vehiclePhysics.position, vehiclePhysics.quaternion, terrain, vehiclePhysics.currentStage.id);
+          playerChar.setVisible(true);
+        }
+      } else if (res.hint) {
+        onFootFlashHint = res.hint;
+        onFootFlashTimer = 2.0;
+      }
+    }
+  };
+  const onFootKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftHeld = false;
+  };
+  window.addEventListener('keydown', onFootKeyDown);
+  window.addEventListener('keyup', onFootKeyUp);
   renderer.scene.add(vehicleModel.root);
 
   const driftVFX = new DriftVFX(renderer.scene);
-  const vehiclePhysics = new VehiclePhysics({ spline });
+  const vehiclePhysics = new VehiclePhysics({ spline, terrain });
   const chaseCamera = new ChaseCamera();
   const vehicleAudio = new VehicleAudio();
   const ambience = new Ambience();
@@ -174,7 +219,10 @@ function bootstrap(): void {
 
   const debugLayers = new DebugLayersPanel(appContainer, [
     { label: 'Sky Dome', initial: true, onToggle: (v) => { skyAndLighting.skyMesh.visible = v; } },
-    { label: 'Ocean', initial: true, onToggle: (v) => { ocean.mesh.visible = v; } },
+    { label: 'Ocean', initial: true, onToggle: (v) => { ocean.mesh.visible = v; ocean.farMesh.visible = v; } },
+    { label: 'Terrain', initial: true, onToggle: (v) => { terrain.setVisible(v); } },
+    { label: 'Terrain Wireframe', initial: false, onToggle: (v) => { terrain.setWireframe(v); } },
+    { label: 'Props / Trees / Rocks', initial: true, onToggle: (v) => { props.setVisible(v); } },
     { label: 'Traffic', initial: true, onToggle: (v) => { traffic.setVisible(v); } },
     { label: 'Post-Processing', initial: true, onToggle: (v) => { renderer.setPostProcessingEnabled(v); } },
     { label: 'Bloom Pass', initial: renderer.isBloomEnabled(), onToggle: (v) => { renderer.setBloomEnabled(v); } },
@@ -503,13 +551,14 @@ function bootstrap(): void {
 
       if (input.consumeAction('propAuditToggle')) {
         const totalChunks = props.getActiveChunkCount();
+        const audit = props.auditFloatingProps();
         console.info(
-          `[SALTLINE] F4 Prop Grounding: ${totalChunks} active chunks (4-corner lowest footprint, rocks buried 35-36% slope <= 50°, trees buried 0.22m slope <= 38°).`
+          `[SALTLINE] F4 Prop Grounding: checked=${audit.checked}, violations(>0.3m)=${audit.violations} across ${totalChunks} active chunks.`
         );
         overlays.showStageCard(
           vehiclePhysics.currentStage.id,
-          `PROP CHECK · ${totalChunks} CHUNKS`,
-          `4-corner footprint · buried 35% rocks / 0.22m trees`
+          `PROP CHECK · ${audit.violations} FLOATING`,
+          `${audit.checked} props checked across ${totalChunks} chunks`
         );
       }
 
@@ -595,8 +644,29 @@ function bootstrap(): void {
           vehicleAudio.playExhaustPop(0.3);
         }
       }
-      vehiclePhysics.setWetness(wetFactor);
-      vehiclePhysics.step(dt, input.state);
+      if (playerSM.mode === 'OnFoot' || playerSM.mode === 'ExitingCar') {
+        playerChar.update(
+          dt,
+          elapsedTime,
+          {
+            forward: input.state.raw.forward,
+            backward: input.state.raw.backward,
+            left: input.state.raw.left,
+            right: input.state.raw.right,
+            run: shiftHeld,
+            jump: input.state.raw.handbrake,
+          },
+          terrain,
+          vehiclePhysics.currentStage.id,
+          vehiclePhysics.position
+        );
+      } else {
+        vehiclePhysics.setWetness(wetFactor);
+        vehiclePhysics.step(dt, input.state);
+      }
+      if (playerSM.update(dt)) {
+        playerChar.setVisible(playerSM.mode === 'OnFoot');
+      }
       totalDrivenMeters += Math.abs(vehiclePhysics.speed) * dt;
       if (vehiclePhysics.impactIntensity > 0.25) {
         vehicleAudio.playSoftThud(vehiclePhysics.impactIntensity);
@@ -755,18 +825,37 @@ function bootstrap(): void {
         );
       }
 
-      chaseCamera.update(
-        renderer.camera,
-        interpPos,
-        interpQuat,
-        vehiclePhysics.speed,
-        input.state.steering,
-        vehiclePhysics.slipAngle,
-        frameDt,
-        vehiclePhysics.cameraJoltY,
-        input.state.raw.lookBehind,
-        vehiclePhysics.inTunnel
-      );
+      if (playerSM.mode === 'OnFoot') {
+        playerChar.updateCamera(renderer.camera, terrain, frameDt);
+      } else {
+        chaseCamera.update(
+          renderer.camera,
+          interpPos,
+          interpQuat,
+          vehiclePhysics.speed,
+          input.state.steering,
+          vehiclePhysics.slipAngle,
+          frameDt,
+          vehiclePhysics.cameraJoltY,
+          input.state.raw.lookBehind,
+          vehiclePhysics.inTunnel
+        );
+      }
+
+      if (onFootFlashTimer > 0) onFootFlashTimer = Math.max(0, onFootFlashTimer - frameDt);
+      if (onFootFlashTimer > 0) {
+        onFootHintEl.textContent = onFootFlashHint;
+        onFootHintEl.style.display = 'block';
+      } else if (playerSM.mode === 'OnFoot') {
+        const dCar = playerChar.position.distanceTo(vehiclePhysics.position);
+        onFootHintEl.textContent =
+          dCar <= 3.2
+            ? 'Press E to enter car'
+            : `${playerChar.isSwimming ? 'SWIMMING' : 'ON FOOT'} · Car ${dCar.toFixed(0)}m · WASD Move · Shift Run · Space Jump · F Light`;
+        onFootHintEl.style.display = 'block';
+      } else {
+        onFootHintEl.style.display = 'none';
+      }
 
       vehicleAudio.update({
         rpmNormalized: vehiclePhysics.rpmNormalized,
@@ -805,7 +894,7 @@ function bootstrap(): void {
       ambience.update(elapsedTime, coastStrength, distToShore, vehiclePhysics.inTunnel);
       props.update(elapsedTime);
       beachTown.update(elapsedTime, vehiclePhysics.distanceAlongRoad);
-      renderer.focusShadowsOn(interpPos);
+      renderer.focusShadowsOn(playerSM.mode === 'OnFoot' ? playerChar.position : interpPos);
       if (QUALITY.cubeReflections && chaseCamera.getMode() !== 'cockpit') {
         vehicleModel.updateLiveReflections(renderer.webgl, renderer.scene);
       }
@@ -825,6 +914,15 @@ function bootstrap(): void {
 
       // Wrong-way warning when reversing briskly down route
       overlays.setWrongWay(gameState.state === 'racing' && vehiclePhysics.speed < -5.5);
+
+      if (vehiclePhysics.outOfBounds) {
+        const rem = Math.max(0.1, 3.0 - vehiclePhysics.outOfBoundsTimer).toFixed(1);
+        overlays.showStageCard(
+          vehiclePhysics.currentStage.id,
+          'OUT OF BOUNDS',
+          `Returning to road in ${rem}s`
+        );
+      }
 
       if (gameState.state === 'racing' || gameState.state === 'countdown') {
         if (gameState.mode === 'race') {
@@ -928,6 +1026,10 @@ function bootstrap(): void {
       driftVFX.dispose();
       vehicleModel.dispose();
       traffic.dispose();
+      window.removeEventListener('keydown', onFootKeyDown);
+      window.removeEventListener('keyup', onFootKeyUp);
+      onFootHintEl.remove();
+      playerChar.dispose(renderer.scene);
       pedestrians.dispose();
       beachTown.dispose();
       props.dispose();

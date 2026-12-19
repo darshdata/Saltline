@@ -32,9 +32,7 @@ export class StageProps {
   private readonly reedGeo: THREE.BufferGeometry;
   private readonly reedMat: THREE.MeshStandardMaterial;
 
-  // Stage 2: Sun Shafts (cheap additive cones)
-  private readonly shaftGeo: THREE.BufferGeometry;
-  private readonly shaftMat: THREE.MeshBasicMaterial;
+  // Stage 2: Sun shafts removed (cheap additive hillside cones looked fake)
 
   // Stage 4: Vineyard Rows, Terracotta Village Houses, Church Tower
   private readonly vineRowGeo: THREE.BufferGeometry;
@@ -87,16 +85,7 @@ export class StageProps {
       side: THREE.DoubleSide,
     });
 
-    // 2. Additive sun shafts
-    this.shaftGeo = new THREE.ConeGeometry(6.5, 42, 8, 1, true);
-    this.shaftMat = new THREE.MeshBasicMaterial({
-      color: 0xffe4ad,
-      transparent: true,
-      opacity: 0.055,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    // Stage 2 sun-shaft cone meshes removed intentionally
 
     // 4. Vineyards & village houses + church tower
     this.vineRowGeo = new THREE.BoxGeometry(1.1, 1.45, 14.0);
@@ -148,7 +137,6 @@ export class StageProps {
       this.jettyDeckGeo,
       this.jettyPostGeo,
       this.reedGeo,
-      this.shaftGeo,
       this.vineRowGeo,
       this.houseWallGeo,
       this.houseRoofGeo,
@@ -167,7 +155,6 @@ export class StageProps {
       this.chaletRoofMat,
       this.woodMat,
       this.reedMat,
-      this.shaftMat,
       this.vineRowMat,
       this.houseWallMat,
       this.houseRoofMat,
@@ -264,27 +251,7 @@ export class StageProps {
       }
     }
 
-    // === STAGE 2: Pine Forest Sun Shafts ===
-    if (rw[1] > 0.35) {
-      const shaftMats: THREE.Matrix4[] = [];
-      for (let k = 0; k < 3; k++) {
-        const h1 = hashIdx(chunkIndex * 13 + k, 71);
-        const h2 = hashIdx(chunkIndex * 13 + k, 89);
-        const p = new THREE.Vector3();
-        const t = new THREE.Vector3();
-        const r = new THREE.Vector3();
-        const n = new THREE.Vector3();
-        this.spline.sampleAtDistance(splineChunk.startDistance + 35 + k * 78 + h1 * 22, p, t, r, n);
-        p.addScaledVector(r, 8 + h2 * 14).addScaledVector(n, 16);
-        euler.set(0.28, h1 * 0.4, 0.42);
-        quat.setFromEuler(euler);
-        scale.set(1.0 + h2 * 0.45, 1.0, 1.0 + h1 * 0.45);
-        shaftMats.push(new THREE.Matrix4().compose(p, quat, scale));
-      }
-      if (shaftMats.length > 0) {
-        emit(group, this.shaftGeo, this.shaftMat, shaftMats, null, false);
-      }
-    }
+    // === STAGE 2: Additive hillside sun-shaft cones removed ===
 
     // === STAGE 4: Terraced Vineyard Rows, 4-Variant Houses & Church Tower ===
     if (rw[3] > 0.25) {

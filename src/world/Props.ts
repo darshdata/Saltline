@@ -479,14 +479,17 @@ export class Props {
         euler.set(0, h1 * 6.28, 0);
         quat.setFromEuler(euler);
         const preferCypress = rw[3] > 0.45 ? h3 > 0.25 : h3 <= 0.55;
-        if (!preferCypress && pineMats.length < 40) {
-          scale.setScalar(0.82 + (h3 - 0.55) * 2.2);
+        if (!preferCypress && pineMats.length < 85) {
+          // Fixed negative/tiny scale bug (old formula went negative when h3 < 0.18!)
+          const treeScale = 0.78 + h3 * 0.95;
+          scale.set(treeScale * (0.9 + h1 * 0.24), treeScale * (0.9 + h2 * 0.28), treeScale * (0.9 + h1 * 0.24));
           pineMats.push(new THREE.Matrix4().compose(sample.position, quat, scale));
-          pineCols.push(new THREE.Color().setRGB(0.16 + h2 * 0.08, 0.26 + h2 * 0.11, 0.13 + h2 * 0.05));
-        } else if (cypMats.length < 28) {
-          scale.setScalar(0.85 + h1 * 0.75);
+          pineCols.push(new THREE.Color().setRGB(0.18 + h2 * 0.09, 0.29 + h2 * 0.12, 0.14 + h2 * 0.05));
+        } else if (cypMats.length < 40) {
+          const cypScale = 0.85 + h1 * 0.75;
+          scale.set(cypScale * (0.88 + h2 * 0.22), cypScale * (0.95 + h3 * 0.25), cypScale * (0.88 + h2 * 0.22));
           cypMats.push(new THREE.Matrix4().compose(sample.position, quat, scale));
-          cypCols.push(new THREE.Color().setRGB(0.14 + h3 * 0.06, 0.23 + h3 * 0.09, 0.12 + h3 * 0.04));
+          cypCols.push(new THREE.Color().setRGB(0.16 + h3 * 0.07, 0.26 + h3 * 0.10, 0.13 + h3 * 0.04));
         }
       } else if (sample.slope < 0.48 && h3 < 0.44 && bushMats.length < 48) {
         sample.position.y -= 0.26;
@@ -562,8 +565,8 @@ export class Props {
       if (!isBeach && h1 > 0.50 - bw[2] * 0.18 && outcropMats.length < 26) {
         const s = Math.min(nearRoad ? 1.6 : 4.2, (0.9 + h3 * 1.45) * (1 + bw[2] * 0.35));
         const sy = s * (0.85 + h1 * 0.45);
-        // Bury base 32-38% of outcrop height below lowest footprint point
-        sample.position.y -= sy * 0.36;
+        // Bury base 45% of outcrop height below lowest footprint point so rocks never float on slopes
+        sample.position.y -= sy * 0.45;
         euler.set((h2 - 0.5) * 0.18, h1 * 6.28, (h3 - 0.5) * 0.18);
         quat.setFromEuler(euler);
         scale.set(s * (0.9 + h2 * 0.45), sy, s * (0.85 + h3 * 0.45));
@@ -574,7 +577,7 @@ export class Props {
       } else if (boulderMats.length < 28) {
         const s = Math.min(nearRoad ? 1.4 : 2.6, 0.65 + h2 * 1.15);
         const sy = s * 0.72;
-        sample.position.y -= sy * 0.35;
+        sample.position.y -= sy * 0.48;
         euler.set(h1 * 0.9, h2 * 6.28, h3 * 0.9);
         quat.setFromEuler(euler);
         scale.set(s * 1.15, sy, s);
@@ -785,6 +788,35 @@ export class Props {
     this.poolMat.opacity = f > 0.15 ? (f - 0.15) * 0.42 : 0;
   }
 
+  public setVisible(visible: boolean): void {
+    for (const c of this.chunks.values()) c.group.visible = visible;
+  }
+
+  /**
+   * Audits active rock/tree prop bases against Terrain.heightAt(x, z) for the F4 report.
+   */
+  public auditFloatingProps(): { checked: number; violations: number } {
+    const m = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    let checked = 0;
+    let violations = 0;
+    for (const chunk of this.chunks.values()) {
+      chunk.group.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          if (obj.geometry !== this.pineCanopyGeo && obj.geometry !== this.boulderGeo && obj.geometry !== this.outcropGeo) return;
+          for (let i = 0; i < obj.count; i++) {
+            obj.getMatrixAt(i, m);
+            p.setFromMatrixPosition(m);
+            const gY = this.terrain.heightAt(p.x, p.z);
+            checked++;
+            if (p.y - gY > 0.3) violations++;
+          }
+        }
+      });
+    }
+    return { checked, violations };
+  }
+
   public update(elapsedSeconds: number): void {
     this.palmSwayUniform.value = elapsedSeconds;
   }
@@ -802,8 +834,9 @@ export class Props {
   }
 }
 
-const COASTAL_ROCK_PALETTE = [0x5e5d59, 0x73624f, 0x474a4d, 0x80694e, 0x3d3b38];
-const RED_ROCK_TINT = new THREE.Color(0x7d4632);
+// Natural light/mid-tone limestone & granite tints (multiplied by rockPBR.map so they never render as black blobs)
+const COASTAL_ROCK_PALETTE = [0xc8c4bc, 0xb8aa98, 0xa2a8ae, 0xc2b29c, 0x9c968c];
+const RED_ROCK_TINT = new THREE.Color(0xc28a6e);
 
 function hashIndex(idx: number, salt: number): number {
   const n = Math.sin(idx * 12.9898 + salt * 78.233) * 43758.5453;

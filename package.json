@@ -11,7 +11,12 @@
     "test:physics": "node --experimental-strip-types tests/physics.test.ts",
     "test:drivetrain": "node --experimental-strip-types tests/drivetrain.test.ts",
     "test:traffic": "node --experimental-strip-types tests/traffic.test.ts",
-    "test:handling": "node --experimental-strip-types tests/handling.test.ts"
+    "test:handling": "node --experimental-strip-types tests/handling.test.ts",
+    "test:offroad": "node --experimental-strip-types tests/offroad.test.ts",
+    "test:terrain": "node --experimental-strip-types tests/terrain.test.ts",
+    "test:onfoot": "node --experimental-strip-types tests/onfoot.test.ts",
+    "test:brakes": "node --experimental-strip-types tests/brakes.test.ts",
+    "test:reverse": "node --experimental-strip-types tests/reverse.test.ts"
   },
   "dependencies": {
     "three": "^0.187.0"

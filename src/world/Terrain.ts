@@ -4,11 +4,11 @@ import {
   HighwaySpline,
   LAKE_WATER_Y,
   MAX_CHUNK_INDEX,
-  RouteBiomeWeights,
   SplineChunk,
 } from './HighwaySpline';
 import { CURB_OUTER_OFFSET, INLAND_VERGE_WIDTH } from './RoadMesh';
 import { STAGE_BIOME_LIST } from './biomes';
+import { type RoadSample2D, WorldHeightfield } from './WorldHeightfield';
 
 export interface TerrainSurfaceSample {
   position: THREE.Vector3;
@@ -57,6 +57,7 @@ export class Terrain {
 
   private readonly scene: THREE.Scene;
   private readonly spline: HighwaySpline;
+  private readonly heightfield: WorldHeightfield;
   private readonly terrainMat: THREE.MeshStandardMaterial;
   private readonly lakeWaterMat: THREE.MeshPhysicalMaterial;
   private readonly mistMat: THREE.MeshBasicMaterial;
@@ -71,57 +72,113 @@ export class Terrain {
     this.scene = options.scene;
     this.spline = options.spline;
 
+    // Build single-source-of-truth world-space heightfield from all spline samples
+    const hfSamples: RoadSample2D[] = [];
+    for (let c = 0; c <= MAX_CHUNK_INDEX; c++) {
+      const sc = this.spline.getChunk(c);
+      for (let i = 0; i < sc.samples.length; i += 2) {
+        const s = sc.samples[i];
+        let bestB = 0;
+        let bestW = -1;
+        for (let b = 0; b < 6; b++) {
+          if (s.routeBiomeWeights[b] > bestW) {
+            bestW = s.routeBiomeWeights[b];
+            bestB = b;
+          }
+        }
+        hfSamples.push({
+          x: s.position.x,
+          z: s.position.z,
+          y: s.position.y,
+          halfWidth: s.roadHalfWidth,
+          biomeIndex: bestB,
+        });
+      }
+    }
+    this.heightfield = new WorldHeightfield(hfSamples);
+
     this.terrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.02,
+      roughness: 0.92,
+      metalness: 0.01,
     });
 
-    // Height-aware atmospheric perspective: distant mountain peaks fade toward blue-grey haze
+    // Cheap world-space triplanar-style rock/soil/grass macro detail + gully shading + clean-air distant blue fade
     this.terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uDistantHaze = this.distantHazeUniform;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vWorldPosHaze;'
+          '#include <common>\nvarying vec3 vWorldPosHaze;\nvarying vec3 vTerrainNormW;'
         )
         .replace(
           '#include <worldpos_vertex>',
-          '#include <worldpos_vertex>\nvWorldPosHaze = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+          `#include <worldpos_vertex>
+           vWorldPosHaze = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vTerrainNormW = normalize(mat3(modelMatrix) * objectNormal);`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform vec3 uDistantHaze;\nvarying vec3 vWorldPosHaze;'
+          `#include <common>
+           uniform vec3 uDistantHaze;
+           varying vec3 vWorldPosHaze;
+           varying vec3 vTerrainNormW;
+           float tHash21(vec2 p) {
+             p = fract(p * vec2(127.1, 311.7));
+             p += dot(p, p + 34.23);
+             return fract(p.x * p.y);
+           }
+           float tNoise2(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             vec2 u = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(tHash21(i), tHash21(i + vec2(1.0, 0.0)), u.x),
+               mix(tHash21(i + vec2(0.0, 1.0)), tHash21(i + vec2(1.0, 1.0)), u.x),
+               u.y
+             );
+           }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           // Break up flat vertex colors with macro variation, rock strata & micro grain
+           float macro = tNoise2(vWorldPosHaze.xz * 0.014);
+           float detail = tNoise2(vWorldPosHaze.xz * 0.11);
+           float slopeSteep = 1.0 - clamp(vTerrainNormW.y, 0.0, 1.0);
+           float strata = sin(vWorldPosHaze.y * 0.55 + macro * 5.0 + vWorldPosHaze.x * 0.025) * 0.5 + 0.5;
+           vec3 rockDetail = mix(vec3(0.76, 0.75, 0.73), vec3(1.12, 1.10, 1.06), strata * 0.6 + detail * 0.4);
+           vec3 soilGrassDetail = mix(vec3(0.84, 0.86, 0.82), vec3(1.12, 1.10, 1.02), macro * 0.65 + detail * 0.35);
+           float rockBlend = smoothstep(0.18, 0.42, slopeSteep);
+           diffuseColor.rgb *= mix(soilGrassDetail, rockDetail, rockBlend);`
         )
         .replace(
           '#include <fog_fragment>',
           `#include <fog_fragment>
            float hDist = distance(cameraPosition, vWorldPosHaze);
-           float heightBand = clamp((vWorldPosHaze.y - cameraPosition.y + 40.0) / 260.0, 0.0, 1.0);
-           float blueFade = smoothstep(260.0, 1650.0, hDist) * (0.28 + 0.42 * heightBand);
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, uDistantHaze, clamp(blueFade, 0.0, 0.68));`
+           float heightBand = clamp((vWorldPosHaze.y - cameraPosition.y + 40.0) / 320.0, 0.0, 1.0);
+           float blueFade = smoothstep(420.0, 2200.0, hDist) * (0.18 + 0.28 * heightBand);
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, uDistantHaze, clamp(blueFade, 0.0, 0.48));`
         );
     };
 
-    // Mirror-like turquoise alpine lake material with strong real sky/sun reflections
+    // Mirror-like turquoise alpine lake material (opaque so it is always crisp & visible from road)
     this.lakeWaterMat = new THREE.MeshPhysicalMaterial({
-      color: 0x168396,
-      roughness: 0.03,
-      metalness: 0.35,
+      color: 0x0f91a8,
+      roughness: 0.04,
+      metalness: 0.25,
       clearcoat: 1.0,
       clearcoatRoughness: 0.03,
-      envMapIntensity: 1.9,
+      envMapIntensity: 1.85,
       side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.94,
     });
 
-    // Low morning mist band over alpine lake (Stage 1)
+    // Subtle morning mist whisper over alpine lake (Stage 1)
     this.mistMat = new THREE.MeshBasicMaterial({
-      color: 0xdcebf5,
+      color: 0xe6f2fc,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.09,
       depthWrite: false,
     });
 
@@ -182,6 +239,28 @@ export class Terrain {
 
   public setAtmosphere(distantHazeColor: THREE.Color): void {
     this.distantHazeUniform.value.copy(distantHazeColor);
+  }
+
+  public setVisible(visible: boolean): void {
+    for (const c of this.chunks.values()) c.group.visible = visible;
+    this.islandsGroup.visible = visible;
+  }
+
+  public setWireframe(enabled: boolean): void {
+    this.terrainMat.wireframe = enabled;
+  }
+
+  /**
+   * Single-source-of-truth terrain height query at world (x, z).
+   * Pure world-space heightfield f(x, z): mathematically impossible to fold over on hairpins.
+   */
+  public heightAt(x: number, z: number): number {
+    return this.heightfield.heightAt(x, z);
+  }
+
+  public normalAt(x: number, z: number, out: THREE.Vector3): THREE.Vector3 {
+    this.heightfield.normalAt(x, z, out);
+    return out;
   }
 
   private buildDistantIslands(): void {
@@ -386,9 +465,9 @@ export class Terrain {
     // Subsample every 2 spline steps (10m per terrain ring) for fast streaming
     const step = 2;
     const rings = CHUNK_SUBDIVISIONS / step; // 25 rings per 250m chunk
-    // Densified near-road lateral offsets (<= 5m spacing near highway for tight prop grounding)
+    // Densified near-road lateral offsets (4-5m spacing near road, capped at 320m so hairpins never cast roof slabs over adjacent road!)
     const latOffsets = [
-      0.0, 2.5, 5.5, 9.5, 14.5, 20.5, 28.0, 38.0, 52.0, 72.0, 96.0, 125.0, 170.0, 250.0, 360.0, 520.0, 750.0,
+      0.0, 2.5, 5.5, 9.5, 14.0, 19.5, 26.0, 34.0, 44.0, 58.0, 76.0, 98.0, 126.0, 162.0, 206.0, 260.0, 320.0,
     ];
     const cols = latOffsets.length;
     const positions = new Float32Array((rings + 1) * cols * 3);
@@ -404,7 +483,6 @@ export class Terrain {
 
     for (let i = 0; i <= rings; i++) {
       const s = splineChunk.samples[i * step];
-      const rw = s.routeBiomeWeights;
       const startLat = s.roadHalfWidth + INLAND_VERGE_WIDTH - 0.05;
       edgePt.copy(s.position).addScaledVector(s.right, startLat).addScaledVector(s.normal, -0.02);
 
@@ -416,39 +494,9 @@ export class Terrain {
         if (j === 0) {
           pt.y = edgePt.y;
         } else {
-          const t = d / 750.0;
-          const nMacro = fbm2D(pt.x * 0.0022, pt.z * 0.0022);
-          const nMid = fbm2D(pt.x * 0.0095 + 17.3, pt.z * 0.0095 - 9.1);
-          const nDetail = fbm2D(pt.x * 0.032 - 4.7, pt.z * 0.032 + 11.4);
-
-          const ridge = 1.0 - Math.abs(nMacro * 2.0 - 1.0);
-          const gully = Math.abs(nMid * 2.0 - 1.0);
-
-          // Stage-specific slope profile: embankments, cut slopes, high-pass crags, vineyard terraces
-          const biomeRise =
-            rw[0] * 0.62 +
-            rw[1] * 1.28 +
-            rw[2] * 1.52 +
-            rw[3] * 0.85 +
-            rw[4] * 1.18 +
-            rw[5] * 0.58;
-          const shoulderCut =
-            THREE.MathUtils.smoothstep(d, 0, 22) *
-            (rw[0] * 3.0 + rw[1] * 11 + rw[2] * 15 + rw[3] * 5 + rw[4] * 10 + rw[5] * 2.5);
-          const terraceWave =
-            rw[3] > 0.05
-              ? Math.floor(Math.pow(t, 0.7) * 9.0) / 9.0 * 48.0 * rw[3]
-              : 0;
-          const strataLedges =
-            Math.sin((d * 0.14 + nMacro * 10 + nMid * 4.5) * 1.4) *
-            2.1 *
-            THREE.MathUtils.smoothstep(d, 6, 45) *
-            (rw[2] * 1.6 + rw[4] * 1.2 + 0.3);
-          const hillClimb =
-            Math.pow(t, 0.65) * (75 + ridge * 82 + gully * 26 + nDetail * 16) * biomeRise;
-          const crag = (nDetail - 0.5) * 7.0 * THREE.MathUtils.smoothstep(d, 8, 55);
-
-          pt.y = edgePt.y + shoulderCut + hillClimb * (1 - rw[3] * 0.35) + terraceWave + strataLedges + crag;
+          // Single-source-of-truth world-space heightfield + fold-over clamp:
+          // Never allow vertices pushed along s.right to cross over adjacent hairpin road beds!
+          pt.y = this.heightfield.heightAt(pt.x, pt.z);
         }
 
         positions[vIdx * 3] = pt.x;
@@ -531,14 +579,17 @@ export class Terrain {
 
         if (j === 0) {
           scratchCol.copy(biomeEdge);
-        } else if (slopeSteepness > 0.24) {
+        } else if (slopeSteepness > 0.22) {
           scratchCol.copy(biomeRock).lerp(
             biomeCrevice,
-            creviceNoise * THREE.MathUtils.smoothstep(slopeSteepness, 0.24, 0.56) * 0.65
+            creviceNoise * THREE.MathUtils.smoothstep(slopeSteepness, 0.22, 0.52) * 0.65
           );
         } else {
-          const grassMix = THREE.MathUtils.smoothstep(grassNoise, 0.26, 0.72);
+          // Baked forest floor & meadow variation + subtle gully ambient occlusion
+          const grassMix = THREE.MathUtils.smoothstep(grassNoise, 0.24, 0.72);
           scratchCol.copy(biomeRock).lerp(biomeGrass, grassMix);
+          const gullyAo = 0.86 + creviceNoise * 0.22;
+          scratchCol.multiplyScalar(gullyAo);
         }
 
         // Vineyard terraced golden accent stripes (Stage 4)
@@ -609,7 +660,7 @@ export class Terrain {
         if (j === 0) {
           pt.y = edgePt.y;
         } else {
-          pt.y = computeLeftSideHeight(pt.x, pt.z, edgePt.y, d, rw);
+          pt.y = this.heightfield.heightAt(pt.x, pt.z);
         }
 
         positions[vIdx * 3] = pt.x;
@@ -765,57 +816,6 @@ export class Terrain {
     this.mistMat.dispose();
     this.islandMat.dispose();
   }
-}
-
-/**
- * Computes left-side (-right) terrain elevation for all 6 Passo Sera biomes:
- * - Stages 1–4 stay relative to `edgeY` (alpine lake basin / mountain valley / vineyards)
- *   so high-altitude road sections never form vertical cliffs straight down to sea level.
- * - Stages 5–6 transition smoothly down to sea level y = 0 (Mediterranean Sea).
- */
-function computeLeftSideHeight(
-  wx: number,
-  wz: number,
-  edgeY: number,
-  d: number,
-  rw: RouteBiomeWeights
-): number {
-  const t = d / 200.0;
-  const coveNoise = fbm2D(wx * 0.0045, wz * 0.0045);
-
-  // 0: Alpine Lake shore dipping into LAKE_WATER_Y basin
-  const lakeDrop = THREE.MathUtils.smoothstep(t, 0.02, 0.28);
-  const lakeFloor = THREE.MathUtils.lerp(edgeY, LAKE_WATER_Y - 2.6 + (coveNoise - 0.5) * 1.2, lakeDrop);
-
-  // 1: Alpine Forest valley slope
-  const forestY = edgeY - THREE.MathUtils.smoothstep(t, 0.02, 1.0) * (36 + coveNoise * 24);
-
-  // 2: High Pass dramatic exposed granite drop-off
-  const passY = edgeY - THREE.MathUtils.smoothstep(t, 0.02, 1.0) * (58 + coveNoise * 28);
-
-  // 3: Terraced Vineyards gentle stepped hillside
-  const terraceStep = Math.floor(t * 7.0) / 7.0;
-  const vineY =
-    edgeY - THREE.MathUtils.lerp(t, terraceStep, 0.42) * 32.0 + (coveNoise - 0.5) * 2.5;
-
-  // 4: Coastal Cliff dropping toward Mediterranean Sea y = 0
-  const cliffDrop = THREE.MathUtils.smoothstep(t, 0.02, 0.42);
-  const cliffFloor = THREE.MathUtils.lerp(edgeY, -4.5, cliffDrop);
-
-  // 5: Coastal Town promenade & sandy cove dropping into sea y = 0
-  const townDrop = THREE.MathUtils.smoothstep(t, 0.02, 0.26);
-  const townUnder = THREE.MathUtils.smoothstep(t, 0.42, 0.85);
-  let townY = THREE.MathUtils.lerp(edgeY, 1.8 + (coveNoise - 0.5) * 0.8, townDrop);
-  townY = THREE.MathUtils.lerp(townY, -4.2, townUnder);
-
-  return (
-    rw[0] * lakeFloor +
-    rw[1] * forestY +
-    rw[2] * passY +
-    rw[3] * vineY +
-    rw[4] * cliffFloor +
-    rw[5] * townY
-  );
 }
 
 function sampleGridBilinear(
