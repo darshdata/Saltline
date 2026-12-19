@@ -269,19 +269,7 @@ export class Terrain {
   }
 
   private buildDistantIslands(): void {
-    // Low layered silhouette islands anchored off the coastal stretch (Stages 5–6, -X side of sea)
-    const specs = [
-      { x: -1650, z: -18200, rx: 380, ry: 88, rz: 640 },
-      { x: -2150, z: -20600, rx: 520, ry: 122, rz: 760 },
-      { x: -1450, z: -22900, rx: 280, ry: 54, rz: 420 },
-    ];
-    for (const sp of specs) {
-      const geo = new THREE.ConeGeometry(1, 1, 11, 1);
-      geo.scale(sp.rx, sp.ry, sp.rz);
-      const mesh = new THREE.Mesh(geo, this.islandMat);
-      mesh.position.set(sp.x, sp.ry * 0.34, sp.z);
-      this.islandsGroup.add(mesh);
-    }
+    // Legacy ConeGeometry islands removed intentionally — replaced by ridged MountainBackdrop rings.
   }
 
   public getChunk(chunkIndex: number): TerrainChunkData | undefined {
@@ -521,11 +509,23 @@ export class Terrain {
       }
     }
 
+    // Analytic normals from the heightfield gradient (smooth across chunk boundaries, zero faceting!)
+    const normalsArr = new Float32Array((rings + 1) * cols * 3);
+    const nTmp = new THREE.Vector3();
+    for (let k = 0; k < (rings + 1) * cols; k++) {
+      const px = positions[k * 3];
+      const pz = positions[k * 3 + 2];
+      this.heightfield.normalAt(px, pz, nTmp);
+      normalsArr[k * 3] = nTmp.x;
+      normalsArr[k * 3 + 1] = nTmp.y;
+      normalsArr[k * 3 + 2] = nTmp.z;
+    }
+
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normalsArr, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.setIndex(indices);
-    geo.computeVertexNormals();
 
     const normalAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
     const colorAttr = geo.getAttribute('color') as THREE.BufferAttribute;
@@ -713,11 +713,23 @@ export class Terrain {
       }
     }
 
+    // Analytic normals from the heightfield gradient (smooth across chunk boundaries, zero faceting!)
+    const normalsArr = new Float32Array((rings + 1) * cols * 3);
+    const nTmp = new THREE.Vector3();
+    for (let k = 0; k < (rings + 1) * cols; k++) {
+      const px = positions[k * 3];
+      const pz = positions[k * 3 + 2];
+      this.heightfield.normalAt(px, pz, nTmp);
+      normalsArr[k * 3] = nTmp.x;
+      normalsArr[k * 3 + 1] = nTmp.y;
+      normalsArr[k * 3 + 2] = nTmp.z;
+    }
+
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normalsArr, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.setIndex(indices);
-    geo.computeVertexNormals();
 
     const normalAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
 
