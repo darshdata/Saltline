@@ -27,6 +27,11 @@ import {
   REVERSE_MAX_KMH,
 } from './driveInput';
 import {
+  LaunchController,
+  type LaunchConfig,
+  type LaunchState,
+} from './launchControl';
+import {
   classifyOffroadSurface,
   MAX_OFFROAD_FROM_ROAD_M,
   type OffroadSurfaceType,
@@ -123,6 +128,11 @@ export class VehiclePhysics {
   public redlineRpm = 7200;
   public limiterRpm = 7450;
   public onLimiter = false;
+  public launchState: LaunchState = 'Off';
+  public launchHudMessage = '';
+  public launchZeroToHundredSec = 0;
+  public bestZeroToHundredSec: number | null = null;
+  private readonly launchController = new LaunchController();
   public isShifting = false;
   public downshiftBlip = false;
   public justShifted = false;
@@ -276,6 +286,9 @@ export class VehiclePhysics {
     this.driveState.inReverse = false;
     this.driveState.reverseHoldTimer = 0;
     this.driveState.forwardHoldTimer = 0;
+    this.launchController.reset();
+    this.launchState = 'Off';
+    this.launchHudMessage = '';
     this.gear = 'N';
     this.gearNumber = 0;
     this.rpm = this.drivetrain.idleRpm;
@@ -359,6 +372,35 @@ export class VehiclePhysics {
     const throttle = drive.throttle;
     const reverseThrottle = drive.reverseThrottle;
     const brake = drive.brake;
+
+    // Launch control state machine (Off -> Armed -> Staged -> Launching -> Off)
+    const launchCfg: LaunchConfig = {
+      launchRpm: Math.round(this.drivetrain.redlineRpm * 0.67),
+      clutchEngageSec: 0.18,
+      gripBoost: this.carConfig.drivetrain === 'AWD' ? 1.18 : 1.06,
+      maxLaunchSec: 5.0,
+    };
+    const lc = this.launchController.step(
+      {
+        speedMs: this.speed,
+        wPedal: rawW,
+        sPedal: rawS,
+        spaceHeld: handbrake,
+        inReverse: this.driveState.inReverse,
+        gearNumber: this.gearNumber,
+        dt,
+      },
+      launchCfg
+    );
+    this.launchState = lc.state;
+    this.launchHudMessage = lc.hudMessage;
+    this.launchZeroToHundredSec = lc.lastZeroToHundredSec;
+    this.bestZeroToHundredSec = this.launchController.bestZeroToHundredSec;
+    if (lc.justLaunched) {
+      this.gearNumber = 1;
+      this.gear = '1';
+      this.justShifted = true;
+    }
     if (this.prevThrottle > 0.6 && throttle < 0.2 && this.rpmNormalized > 0.55) {
       this.throttleLiftPop = true;
     }
@@ -433,7 +475,7 @@ export class VehiclePhysics {
     const normLoad = mass * gravity;
     const downforce = VEHICLE_TUNING.downforceCoeff * this.speed * this.speed;
     const totalVerticalLoad = normLoad + downforce;
-    const maxLongForce = normLoad * maxMu;
+    const maxLongForce = normLoad * maxMu * lc.tractionScale;
     const maxBrakeForce = totalVerticalLoad * maxMu * 0.94;
 
     // Torque cut during shift & rev limiter stutter
@@ -446,7 +488,7 @@ export class VehiclePhysics {
       const gIdx = Math.max(0, Math.min(dtCfg.gearRatios.length - 1, Math.max(1, this.gearNumber) - 1));
       const ratio = dtCfg.gearRatios[gIdx];
       const wheelTorque = engineTorque * ratio * dtCfg.finalDrive * dtCfg.drivetrainEff;
-      driveForce = throttle * (wheelTorque / dtCfg.wheelRadius) * cutFactor;
+      driveForce = throttle * (wheelTorque / dtCfg.wheelRadius) * cutFactor * lc.clutchFactor;
 
       if (this.assists.tcs) {
         driveForce = THREE.MathUtils.clamp(driveForce, 0, maxLongForce * 0.90);
@@ -487,7 +529,9 @@ export class VehiclePhysics {
     this.speed += (totalFx / mass) * dt;
     const maxSpeedMs = dtCfg.topSpeedKmh / 3.6;
     this.speed = THREE.MathUtils.clamp(this.speed, -(REVERSE_MAX_KMH / 3.6) - 0.5, maxSpeedMs);
-    if (drive.autoHold && Math.abs(slopeAccel) < 1.2) {
+    if (lc.holdCarStill) {
+      this.speed = 0;
+    } else if (drive.autoHold && Math.abs(slopeAccel) < 1.2) {
       this.speed = 0;
     } else if (absSpeed < 0.08 && throttle < 0.02 && reverseThrottle < 0.02 && Math.abs(slopeAccel) < 0.25) {
       this.speed = 0;
@@ -771,6 +815,17 @@ export class VehiclePhysics {
     }
 
     this.updateGearboxAndRpm(dt, this.driveState.inReverse ? reverseThrottle : throttle);
+    if (lc.state === 'Staged') {
+      const targetRpm = lc.targetStagedRpm + (lc.limiterPulse ? -90 : 50);
+      this.rpm += (targetRpm - this.rpm) * Math.min(1, 20 * dt);
+      this.rpmNormalized = THREE.MathUtils.clamp(
+        (this.rpm - this.drivetrain.idleRpm) /
+          Math.max(100, this.drivetrain.redlineRpm - this.drivetrain.idleRpm),
+        0,
+        1
+      );
+      this.onLimiter = lc.limiterPulse;
+    }
 
     // Strict rear-tire drift smoke & skid trigger:
     // ONLY above 35 km/h with rear slip > 14 deg, OR handbrake above 12 km/h, sustained > 0.25 s.

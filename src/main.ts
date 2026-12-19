@@ -13,6 +13,7 @@ import { Props } from './world/Props';
 import { Traffic } from './world/Traffic';
 import { Pedestrians } from './world/Pedestrians';
 import { BeachTown } from './world/BeachTown';
+import { MountainBackdrop } from './world/MountainBackdrop';
 import { DriftVFX, VehicleModel, CAR_SPECS, CarId } from './vehicle/VehicleModel';
 import { CAR_HANDLING_CONFIGS } from './vehicle/carConfigs';
 import { VehiclePhysics } from './vehicle/VehiclePhysics';
@@ -114,6 +115,7 @@ function bootstrap(): void {
     spline,
     terrain,
   });
+  const mountainBackdrop = new MountainBackdrop(renderer.scene);
 
   const traffic = new Traffic({
     scene: renderer.scene,
@@ -222,6 +224,7 @@ function bootstrap(): void {
     { label: 'Ocean', initial: true, onToggle: (v) => { ocean.mesh.visible = v; ocean.farMesh.visible = v; } },
     { label: 'Terrain', initial: true, onToggle: (v) => { terrain.setVisible(v); } },
     { label: 'Terrain Wireframe', initial: false, onToggle: (v) => { terrain.setWireframe(v); } },
+    { label: 'Mountain Backdrop', initial: true, onToggle: (v) => { mountainBackdrop.setVisible(v); } },
     { label: 'Props / Trees / Rocks', initial: true, onToggle: (v) => { props.setVisible(v); } },
     { label: 'Traffic', initial: true, onToggle: (v) => { traffic.setVisible(v); } },
     { label: 'Post-Processing', initial: true, onToggle: (v) => { renderer.setPostProcessingEnabled(v); } },
@@ -838,7 +841,8 @@ function bootstrap(): void {
           frameDt,
           vehiclePhysics.cameraJoltY,
           input.state.raw.lookBehind,
-          vehiclePhysics.inTunnel
+          vehiclePhysics.inTunnel,
+          (x, z) => terrain.heightAt(x, z)
         );
       }
 
@@ -852,6 +856,13 @@ function bootstrap(): void {
           dCar <= 3.2
             ? 'Press E to enter car'
             : `${playerChar.isSwimming ? 'SWIMMING' : 'ON FOOT'} · Car ${dCar.toFixed(0)}m · WASD Move · Shift Run · Space Jump · F Light`;
+        onFootHintEl.style.display = 'block';
+      } else if (vehiclePhysics.launchHudMessage) {
+        const bestStr =
+          vehiclePhysics.bestZeroToHundredSec !== null
+            ? ` · BEST 0-100: ${vehiclePhysics.bestZeroToHundredSec.toFixed(2)}s`
+            : '';
+        onFootHintEl.textContent = `${vehiclePhysics.launchHudMessage}${bestStr}`;
         onFootHintEl.style.display = 'block';
       } else {
         onFootHintEl.style.display = 'none';
@@ -894,6 +905,7 @@ function bootstrap(): void {
       ambience.update(elapsedTime, coastStrength, distToShore, vehiclePhysics.inTunnel);
       props.update(elapsedTime);
       beachTown.update(elapsedTime, vehiclePhysics.distanceAlongRoad);
+      mountainBackdrop.update(renderer.camera.position, stageId);
       renderer.focusShadowsOn(playerSM.mode === 'OnFoot' ? playerChar.position : interpPos);
       if (QUALITY.cubeReflections && chaseCamera.getMode() !== 'cockpit') {
         vehicleModel.updateLiveReflections(renderer.webgl, renderer.scene);
@@ -1032,6 +1044,7 @@ function bootstrap(): void {
       playerChar.dispose(renderer.scene);
       pedestrians.dispose();
       beachTown.dispose();
+      mountainBackdrop.dispose();
       props.dispose();
       ocean.dispose();
       terrain.dispose();

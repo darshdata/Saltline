@@ -16,7 +16,9 @@
     "test:terrain": "node --experimental-strip-types tests/terrain.test.ts",
     "test:onfoot": "node --experimental-strip-types tests/onfoot.test.ts",
     "test:brakes": "node --experimental-strip-types tests/brakes.test.ts",
-    "test:reverse": "node --experimental-strip-types tests/reverse.test.ts"
+    "test:reverse": "node --experimental-strip-types tests/reverse.test.ts",
+    "test:world": "node --experimental-strip-types tests/world.test.ts",
+    "test:launch": "node --experimental-strip-types tests/launch.test.ts"
   },
   "dependencies": {
     "three": "^0.187.0"

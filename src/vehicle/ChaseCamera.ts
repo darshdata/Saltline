@@ -129,7 +129,8 @@ export class ChaseCamera {
     dt: number,
     joltY = 0,
     lookBehind = false,
-    inTunnel = false
+    inTunnel = false,
+    terrainHeightAt?: (x: number, z: number) => number
   ): void {
     const safeDt = Math.max(dt, 0.001);
     const mode = this.modes[this.modeIndex];
@@ -167,8 +168,15 @@ export class ChaseCamera {
     this.smoothPos.lerp(this.desiredPos, followAlpha);
     this.smoothLookAt.lerp(this.desiredLookAt, lookAlpha);
 
-    // Clamp against ground/terrain and stone tunnel ceiling (no clipping!)
-    const minHeight = targetPos.y + (!this.photoMode && mode === 'bumper' ? 0.50 : 0.65);
+    // Clamp against ground/terrain and stone tunnel ceiling (no clipping underground!)
+    const terrainFloor =
+      terrainHeightAt && !this.photoMode && mode !== 'bumper' && mode !== 'hood' && mode !== 'cockpit'
+        ? terrainHeightAt(this.smoothPos.x, this.smoothPos.z) + 0.85
+        : -Infinity;
+    const minHeight = Math.max(
+      targetPos.y + (!this.photoMode && mode === 'bumper' ? 0.50 : 0.65),
+      terrainFloor
+    );
     if (this.smoothPos.y < minHeight) {
       this.smoothPos.y = minHeight;
     }

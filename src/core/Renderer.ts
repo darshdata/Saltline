@@ -72,8 +72,8 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(
       58,
       width / height,
-      0.25,
-      Math.max(QUALITY.drawDistance, QUALITY.skyFarPlane)
+      0.3,
+      Math.max(QUALITY.drawDistance, QUALITY.skyFarPlane, 9200)
     );
     this.camera.position.set(0, 2.5, 7.0);
 

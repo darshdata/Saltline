@@ -101,6 +101,9 @@ export class Terrain {
       vertexColors: true,
       roughness: 0.92,
       metalness: 0.01,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
     });
 
     // Cheap world-space triplanar-style rock/soil/grass macro detail + gully shading + clean-air distant blue fade
@@ -163,14 +166,16 @@ export class Terrain {
         );
     };
 
-    // Mirror-like turquoise alpine lake material (opaque so it is always crisp & visible from road)
+    // Clear vivid alpine teal-blue lake material (opaque, low metalness so it never turns silvery-grey!)
     this.lakeWaterMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0f91a8,
-      roughness: 0.04,
-      metalness: 0.25,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      envMapIntensity: 1.85,
+      color: 0x16a2b5,
+      emissive: 0x063f54,
+      emissiveIntensity: 0.35,
+      roughness: 0.14,
+      metalness: 0.06,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 0.95,
       side: THREE.DoubleSide,
     });
 

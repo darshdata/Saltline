@@ -231,32 +231,48 @@ export class Ocean {
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 R = reflect(-V, N);
 
-          // Fresnel sky reflection using live sky colour uniforms (zero extra render pass)
+          // Fresnel sky reflection (Schlick F0 = 0.02, kept restrained so water stays vivid blue-turquoise!)
           float fresnelBase = max(1.0 - max(dot(N, V), 0.0), 0.0001);
-          float fresnel = clamp(0.04 + 0.92 * pow(fresnelBase, 3.8), 0.0, 1.0);
-          vec3 skyRefl = mix(uSkyHorizonColor, uSkyZenithColor, clamp(R.y * 1.4, 0.0, 1.0));
+          float fresnel = clamp(0.02 + 0.88 * pow(fresnelBase, 4.5), 0.02, 0.78);
+          vec3 skyRefl = mix(uSkyHorizonColor, uSkyZenithColor, clamp(R.y * 1.6 + 0.15, 0.0, 1.0));
 
-          // Depth-based turquoise -> deep blue water body
-          float shallowMask = 1.0 - smoothstep(0.0, 4.2, waterDepth);
-          float crestGlow = smoothstep(0.18, 0.75, vWaveHeight) * max(dot(N, V), 0.0);
-          vec3 bodyColor = mix(uDeepColor, uMidColor, clamp(dot(N, vec3(0.0, 1.0, 0.0)), 0.0, 1.0));
-          bodyColor = mix(bodyColor, uShallowColor, clamp(shallowMask * 0.85 + crestGlow * 0.25, 0.0, 1.0));
+          // Beer-Lambert depth-based absorption gradient: vivid turquoise shallow -> azure -> rich deep sea blue
+          vec3 targetShallow = vec3(0.184, 0.827, 0.784); // #2FD3C8 sRGB-inspired bright turquoise
+          vec3 targetMid = vec3(0.082, 0.588, 0.761);     // #1596C2 azure
+          vec3 targetDeep = vec3(0.039, 0.310, 0.588);    // #0A4F96 deep sea blue
+          // Blend live time-of-day luminance so night/dusk stays deep navy (never grey)
+          float dayLuma = clamp(dot(uSkyHorizonColor, vec3(0.2126, 0.7152, 0.0722)) * 1.45, 0.18, 1.15);
+          vec3 shallowCol = mix(uShallowColor, targetShallow * dayLuma, 0.72);
+          vec3 midCol = mix(uMidColor, targetMid * dayLuma, 0.72);
+          vec3 deepCol = mix(uDeepColor, targetDeep * dayLuma, 0.78);
 
-          // Stage 1 calm lake gets stronger mirror-like sky reflection
-          float reflWeight = mix(0.90, 0.72, uWaveScale);
+          float absorb = 1.0 - exp(-waterDepth * 0.28);
+          vec3 bodyColor = mix(shallowCol, midCol, smoothstep(0.0, 0.55, absorb));
+          bodyColor = mix(bodyColor, deepCol, smoothstep(0.35, 1.0, absorb));
+
+          // Subtle subsurface scattering turquoise glow on sunlit wave crests
+          vec3 L = normalize(uSunDir);
+          float sss = pow(max(dot(V, -L) + vWaveHeight * 0.65, 0.0), 3.0) * 0.22 * uWaveScale;
+          bodyColor += shallowCol * sss * dayLuma;
+
+          // Keep Fresnel sky reflection subtle at driving angles so water reads rich turquoise/blue, not grey
+          float reflWeight = mix(0.46, 0.34, uWaveScale);
           vec3 color = mix(bodyColor, skyRefl, fresnel * reflWeight);
 
-          // Sun specular glitter path
-          vec3 L = normalize(uSunDir);
+          // Gentle saturation boost (1.24x) before ACES Filmic so blues stay vivid Mediterranean
+          float wLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+          color = mix(vec3(wLuma), color, 1.24);
+
+          // Sun specular glitter path (warm highlight only in glitter, never washes out water colour)
           vec3 halfVec = L + V;
           float halfLen = length(halfVec);
           vec3 H = halfLen > 0.0001 ? halfVec / halfLen : vec3(0.0, 1.0, 0.0);
           float specDot = max(dot(N, H), 0.0001);
-          float specTight = pow(specDot, 240.0) * 2.8 * uSunGlitter;
-          float specBroad = pow(specDot, 28.0) * 0.34 * uSunGlitter;
+          float specTight = pow(specDot, 280.0) * 3.0 * uSunGlitter;
+          float specBroad = pow(specDot, 36.0) * 0.26 * uSunGlitter;
           color += uSunColor * (specTight + specBroad);
 
-          // Shoreline swash foam + 2 offshore breaking wave crest lines (coastal stages)
+          // Crisp white shoreline swash foam + offshore breaking wave crest line
           float shoreSwash = (1.0 - smoothstep(0.0, 1.6, waterDepth)) *
             smoothstep(0.15, 0.85, sin(waterDepth * 7.5 - uTime * 2.2 + nA.x * 2.4));
           float breaker1 = smoothstep(0.92, 0.99, sin(waterDepth * 1.4 - uTime * 1.6 + nB.y * 1.6)) *
@@ -266,13 +282,13 @@ export class Ocean {
           float foam = clamp((shoreSwash * 0.85 + breaker1 * 0.75 + crestFoam + edgeFoam) * uWaveScale, 0.0, 1.0);
           foam *= step(terrainH, 0.25);
 
-          vec3 foamColor = vec3(0.96, 0.98, 1.0);
-          color = mix(color, foamColor, foam * 0.85);
+          vec3 foamColor = vec3(0.98, 0.99, 1.0);
+          color = mix(color, foamColor, foam * 0.90);
 
-          // Clean-air exponential distance fog
+          // Clean-air distance fog tinted softly to horizon blue (near/mid water stays nearly fog-free!)
           float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-          color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          float fogFactor = smoothstep(280.0, 4200.0, dist) * (1.0 - exp(-uFogDensity * uFogDensity * dist * dist));
+          color = mix(color, mix(uFogColor, uSkyHorizonColor, 0.5), clamp(fogFactor, 0.0, 0.88));
           color = clamp(color, 0.0, 20.0);
           if (!(color.r >= 0.0)) color.r = uFogColor.r;
           if (!(color.g >= 0.0)) color.g = uFogColor.g;
