@@ -535,7 +535,10 @@ export class VehiclePhysics {
 
       const Iz = mass * 2.15;
       this.yawRate += (yawTorque / Iz) * dt;
-      this.yawRate *= Math.exp(-VEHICLE_TUNING.yawDamping * 0.45 * dt);
+      // Lighter passive yaw decay while steering is held so high-speed turns bite crisply;
+      // firmer decay when releasing steering so the car settles dead straight with zero wobble.
+      const passiveDecay = Math.abs(steering) > 0.08 ? 0.22 : 0.65;
+      this.yawRate *= Math.exp(-VEHICLE_TUNING.yawDamping * passiveDecay * dt);
 
       // Low-speed kinematic blend (< 30 km/h) so U-turns & hairpins turn cleanly in ~10 m without sliding
       if (absSpeed < 8.5 && handbrake < 0.25) {

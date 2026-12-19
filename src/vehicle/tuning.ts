@@ -48,24 +48,24 @@ export interface VehicleTuning {
 export const VEHICLE_TUNING: VehicleTuning = {
   lowSpeedLockDeg: 32,
   lowSpeedKmh: 25,
-  highSpeedLockDeg: 3.5,
+  highSpeedLockDeg: 5.5,
   highSpeedKmh: 200,
-  ultraSpeedLockDeg: 3.2,
+  ultraSpeedLockDeg: 4.5,
 
-  turnInTimeSec: 0.28,
-  returnTimeSec: 0.15,
-  steeringSmoothHz: 11.0,
+  turnInTimeSec: 0.25,
+  returnTimeSec: 0.14,
+  steeringSmoothHz: 12.0,
 
   tyreStiffnessB: 9.2,
   tyreShapeC: 1.38,
   tyrePlateauRatio: 0.90,
   loadSensitivity: 0.12,
-  frontGripBias: 0.96,
-  rearGripBias: 1.06,
+  frontGripBias: 1.02,
+  rearGripBias: 1.08,
 
-  downforceCoeff: 0.56,
-  yawDamping: 4.8,
-  lateralDamping: 2.9,
+  downforceCoeff: 0.62,
+  yawDamping: 3.4,
+  lateralDamping: 2.6,
 
   escEnabled: true,
   escStrength: 1.05,
@@ -128,16 +128,16 @@ export function computeSpeedSensitiveLockRad(speedMs: number, t: VehicleTuning =
     deg = lowDeg;
   } else if (kmh <= 50) {
     const u = (kmh - t.lowSpeedKmh) / Math.max(1, 50 - t.lowSpeedKmh);
-    deg = lowDeg + (18 - lowDeg) * u;
+    deg = lowDeg + (18.5 - lowDeg) * u;
   } else if (kmh <= 100) {
     const u = (kmh - 50) / 50;
-    deg = 18 + (9 - 18) * u;
+    deg = 18.5 + (9.0 - 18.5) * u;
   } else if (kmh <= 150) {
     const u = (kmh - 100) / 50;
-    deg = 9 + (5 - 9) * u;
+    deg = 9.0 + (7.0 - 9.0) * u;
   } else if (kmh <= t.highSpeedKmh) {
     const u = (kmh - 150) / Math.max(1, t.highSpeedKmh - 150);
-    deg = 5 + (highDeg - 5) * u;
+    deg = 7.0 + (highDeg - 7.0) * u;
   } else {
     const u = Math.min(1, (kmh - t.highSpeedKmh) / 80);
     deg = highDeg + (t.ultraSpeedLockDeg - highDeg) * u;

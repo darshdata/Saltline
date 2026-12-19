@@ -129,10 +129,10 @@ function stepSim(
     `[LOCK CURVE] 15=${deg(15).toFixed(1)}° 50=${deg(50).toFixed(1)}° 100=${deg(100).toFixed(1)}° 150=${deg(150).toFixed(1)}° 200=${deg(200).toFixed(1)}°`
   );
   assert.ok(deg(15) >= 30 && deg(15) <= 35);
-  assert.ok(Math.abs(deg(50) - 18) < 0.5);
-  assert.ok(Math.abs(deg(100) - 9) < 0.5);
-  assert.ok(Math.abs(deg(150) - 5) < 0.5);
-  assert.ok(Math.abs(deg(200) - 3.5) < 0.5);
+  assert.ok(Math.abs(deg(50) - 18.5) < 0.5);
+  assert.ok(Math.abs(deg(100) - 9.0) < 0.5);
+  assert.ok(Math.abs(deg(150) - 7.0) < 0.5);
+  assert.ok(Math.abs(deg(200) - 5.5) < 0.5);
 }
 
 // (a) Full-lock circle at 15 km/h: diameter <= 12.5 m, smoke trigger false
