@@ -146,15 +146,42 @@ export class Terrain {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           // Break up flat vertex colors with macro variation, rock strata & micro grain
-           float macro = tNoise2(vWorldPosHaze.xz * 0.014);
-           float detail = tNoise2(vWorldPosHaze.xz * 0.11);
+           // Phase 4: Multi-band alpine terrain material (meadow, forest floor, scree, rock strata, snow)
+           float macro = tNoise2(vWorldPosHaze.xz * 0.0085);
+           float midN = tNoise2(vWorldPosHaze.xz * 0.032 + vec2(17.3, -9.1));
+           float detail = tNoise2(vWorldPosHaze.xz * 0.14);
            float slopeSteep = 1.0 - clamp(vTerrainNormW.y, 0.0, 1.0);
-           float strata = sin(vWorldPosHaze.y * 0.55 + macro * 5.0 + vWorldPosHaze.x * 0.025) * 0.5 + 0.5;
-           vec3 rockDetail = mix(vec3(0.76, 0.75, 0.73), vec3(1.12, 1.10, 1.06), strata * 0.6 + detail * 0.4);
-           vec3 soilGrassDetail = mix(vec3(0.84, 0.86, 0.82), vec3(1.12, 1.10, 1.02), macro * 0.65 + detail * 0.35);
-           float rockBlend = smoothstep(0.18, 0.42, slopeSteep);
-           diffuseColor.rgb *= mix(soilGrassDetail, rockDetail, rockBlend);`
+           float strata = sin(vWorldPosHaze.y * 0.42 + macro * 6.0 + vWorldPosHaze.x * 0.018) * 0.5 + 0.5;
+
+           // Meadow grass (two tones) + darker forest floor
+           vec3 meadowFresh = vec3(0.24, 0.36, 0.15);
+           vec3 meadowDry = vec3(0.38, 0.37, 0.19);
+           vec3 forestFloor = vec3(0.16, 0.21, 0.13);
+           vec3 vegCol = mix(meadowFresh, meadowDry, smoothstep(0.32, 0.72, macro));
+           vegCol = mix(vegCol, forestFloor, smoothstep(0.25, 0.75, midN) * 0.45);
+           vegCol *= 0.88 + detail * 0.24;
+
+           // Scree (mid-steep) & stratified grey-ochre rock (steep cliffs)
+           vec3 screeCol = vec3(0.42, 0.40, 0.36) * (0.85 + detail * 0.30);
+           vec3 rockLight = vec3(0.48, 0.47, 0.45);
+           vec3 rockDark = vec3(0.26, 0.25, 0.24);
+           vec3 rockCol = mix(rockDark, rockLight, strata * 0.65 + detail * 0.35);
+
+           // Only blend alpine rock/scree/snow above y = 550m so coastal beaches keep sand vertex colors!
+           float alpineMask = smoothstep(420.0, 620.0, vWorldPosHaze.y);
+           float screeW = smoothstep(0.10, 0.24, slopeSteep) * (1.0 - smoothstep(0.28, 0.42, slopeSteep));
+           float rockW = smoothstep(0.24, 0.44, slopeSteep);
+
+           vec3 alpineCol = mix(vegCol, screeCol, screeW * 0.85);
+           alpineCol = mix(alpineCol, rockCol, rockW);
+
+           // Snow caps above alpine snow line (~860 m) on slopes < ~50 deg (steep rock stays dark!)
+           float snowH = smoothstep(820.0 + macro * 95.0, 990.0 + macro * 95.0, vWorldPosHaze.y);
+           float snowSlope = 1.0 - smoothstep(0.26, 0.40, slopeSteep);
+           vec3 snowCol = vec3(0.90, 0.94, 0.98) * (0.94 + detail * 0.12);
+           alpineCol = mix(alpineCol, snowCol, snowH * snowSlope * 0.92);
+
+           diffuseColor.rgb = mix(diffuseColor.rgb * (0.9 + detail * 0.2), alpineCol, alpineMask * 0.82);`
         )
         .replace(
           '#include <fog_fragment>',
